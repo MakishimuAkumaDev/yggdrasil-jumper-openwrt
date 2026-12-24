@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "0 0 */2 * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild and republish the current version"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -28,13 +34,17 @@ jobs:
       hash: ${{ steps.check.outputs.hash }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
-          echo "::add-mask::$HOME"
-          echo "::add-mask::$GITHUB_WORKSPACE"
-          echo "::add-mask::$RUNNER_TEMP"
-          echo "::add-mask::$(pwd)"
+          set -euo pipefail
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
+          done
 
       - name: Checkout package feed
         uses: actions/checkout@v6
@@ -47,15 +57,22 @@ jobs:
         run: |
           set -euo pipefail
           for cmd in docker curl jq git sha256sum openssl sed awk sort head mktemp; do
-            command -v "$cmd"
+            command -v "$cmd" >/dev/null || {
+              echo "::error::Required command not found: $cmd"
+              exit 1
+            }
           done
-          docker info >/dev/null
+          docker info >/dev/null 2>&1 || {
+            echo "::error::Docker daemon is not accessible."
+            exit 1
+          }
 
       - name: Check latest stable upstream release
         id: check
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
 
@@ -122,6 +139,11 @@ jobs:
             fi
           fi
 
+          if [ "${FORCE:-}" = true ]; then
+            echo "Rebuild requested manually."
+            build=true
+          fi
+
           if [ "$build" = true ] && [ "$current" != "$version" ]; then
             newest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)"
             if [ "$newest" = "$current" ]; then
@@ -158,13 +180,17 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
-          echo "::add-mask::$HOME"
-          echo "::add-mask::$GITHUB_WORKSPACE"
-          echo "::add-mask::$RUNNER_TEMP"
-          echo "::add-mask::$(pwd)"
+          set -euo pipefail
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
+          done
 
       - name: Checkout package feed
         uses: actions/checkout@v6
@@ -286,13 +312,17 @@ jobs:
       count: ${{ steps.arch.outputs.count }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
-          echo "::add-mask::$HOME"
-          echo "::add-mask::$GITHUB_WORKSPACE"
-          echo "::add-mask::$RUNNER_TEMP"
-          echo "::add-mask::$(pwd)"
+          set -euo pipefail
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
+          done
 
       - name: Discover supported architectures
         id: arch
@@ -364,13 +394,17 @@ jobs:
         arch: ${{ fromJSON(needs.discover.outputs.matrix).arch }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
-          echo "::add-mask::$HOME"
-          echo "::add-mask::$GITHUB_WORKSPACE"
-          echo "::add-mask::$RUNNER_TEMP"
-          echo "::add-mask::$(pwd)"
+          set -euo pipefail
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
+          done
 
       - name: Checkout updated package
         uses: actions/checkout@v6
@@ -394,27 +428,14 @@ jobs:
           grep -Fqx 'PKG_SOURCE_URL:=https://codeload.github.com/one-d-wide/yggdrasil-jumper/tar.gz/v$(PKG_VERSION)?' "$makefile"
           grep -Eq '^PKG_HASH:=[0-9a-f]{64}$' "$makefile"
 
-      - name: Prepare SDK directories
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/feed"
-          chmod -R 0777 "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/feed"
-
       - name: Build and sign yggdrasil-jumper APK
-        uses: openwrt/gh-action-sdk@main
+        shell: bash
         env:
-          ARCH: ${{ matrix.arch }}-${{ env.OPENWRT_VERSION }}
-          FEEDNAME: action
+          SDK_ARCH: ${{ matrix.arch }}
           PACKAGES: yggdrasil-jumper
-          INDEX: 1
           PRIVATE_KEY: ${{ secrets.APK_SIGNING_KEY }}
-          ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
-          FEED_DIR: ${{ github.workspace }}/feed
-          NO_REFRESH_CHECK: 1
-          NO_SHFMT_CHECK: 1
-          BUILD_LOG: 1
-          V: s
+          OUT_DIR: sdk-out
+        run: exec bash .github/scripts/sdk-build.sh
 
       - name: Collect APK and matching signed feed index
         shell: bash
@@ -425,7 +446,7 @@ jobs:
           set -Eeuo pipefail
 
           search_roots=()
-          for dir in artifacts feed bin; do
+          for dir in sdk-out; do
             [ ! -d "$dir" ] || search_roots+=("$dir")
           done
 
@@ -474,7 +495,7 @@ jobs:
                 }
               }' <<< "$candidate")"
               [ "$candidate_arch" = "$package_arch" ] && printf '%s\n' "$candidate"
-            done < <(find "${search_roots[@]}" -type f -name 'packages.adb' -print | sort -u)
+            done < <(find "${search_roots[@]}" -type f -path '*/action/packages.adb' -print | sort -u)
           )
 
           if [ "${#indexes[@]}" -eq 0 ]; then
@@ -527,13 +548,22 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
-          echo "::add-mask::$HOME"
-          echo "::add-mask::$GITHUB_WORKSPACE"
-          echo "::add-mask::$RUNNER_TEMP"
-          echo "::add-mask::$(pwd)"
+          set -euo pipefail
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
+          done
+
+      # This job has no checkout, so a self-hosted workspace keeps old files.
+      - name: Remove leftovers from previous runs
+        shell: bash
+        run: rm -rf release-artifacts release-feed
 
       - name: Download architecture artifacts
         uses: actions/download-artifact@v4
@@ -674,7 +704,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.check.outputs.version }}
         run: |
           set -euo pipefail
-          command -v gh
+          command -v gh >/dev/null
 
           shopt -s nullglob
           files=(release-feed/apk/*.apk yggdrasil-jumper-feed.pub.pem)
@@ -755,13 +785,17 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
-          echo "::add-mask::$HOME"
-          echo "::add-mask::$GITHUB_WORKSPACE"
-          echo "::add-mask::$RUNNER_TEMP"
-          echo "::add-mask::$(pwd)"
+          set -euo pipefail
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
+          done
 
       - name: Show status
         shell: bash
