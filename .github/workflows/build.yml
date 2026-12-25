@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  OPENWRT_VERSION: "25.12.6"
+  OPENWRT_VERSION: "25.12.7"
   FEED_BRANCH: gh-pages
   FEED_ROOT: "25.12"
 
@@ -376,12 +376,21 @@ jobs:
 
           archs=()
           for arch in "${candidates[@]}"; do
-            if curl -fsSL --head --max-time 20 "${base}/${arch}/" >/dev/null 2>&1; then
-              archs+=("$arch")
-              echo "Available: $arch"
-            else
-              echo "Skipping unavailable architecture: $arch"
-            fi
+            # Only a real 404 means "no such architecture". A network failure
+            # must stop the run, not publish a release without it.
+            status="$(curl -sSIL --retry 5 --retry-delay 2 --retry-all-errors \
+              --max-time 20 -o /dev/null -w '%{http_code}' "${base}/${arch}/")" || status=000
+            case "$status" in
+              200)
+                archs+=("$arch")
+                echo "Available: $arch"
+                ;;
+              404) echo "Skipping unavailable architecture: $arch" ;;
+              *)
+                echo "::error::Cannot check architecture ${arch} (HTTP ${status})."
+                exit 1
+                ;;
+            esac
           done
 
           if [ "${#archs[@]}" -eq 0 ]; then
@@ -548,7 +557,7 @@ jobs:
           find publish -type f -print | sort
 
       - name: Upload architecture artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: yggdrasil-jumper-${{ matrix.arch }}
           path: publish/
@@ -580,7 +589,7 @@ jobs:
         run: rm -rf release-artifacts release-feed
 
       - name: Download architecture artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: yggdrasil-jumper-*
           path: release-artifacts
