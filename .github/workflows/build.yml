@@ -696,35 +696,17 @@ jobs:
           find release-feed -type f -print | sort
 
       - name: Create or update GitHub Release
-        shell: bash
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: yggdrasil-jumper ${{ needs.check.outputs.version }} (OpenWrt 25.12)
+          generate_release_notes: true
+          files: |
+            release-feed/apk/*.apk
+            yggdrasil-jumper-feed.pub.pem
+          fail_on_unmatched_files: true
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.check.outputs.tag }}
-          RELEASE_VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          set -euo pipefail
-          command -v gh >/dev/null
-
-          shopt -s nullglob
-          files=(release-feed/apk/*.apk yggdrasil-jumper-feed.pub.pem)
-
-          if [ "${#files[@]}" -lt 2 ]; then
-            echo "::error::Release APKs or public key are missing."
-            exit 1
-          fi
-
-          if ! gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" \
-              --repo "$GH_REPO" \
-              --title "yggdrasil-jumper ${RELEASE_VERSION} (OpenWrt 25.12)" \
-              --generate-notes
-          fi
-
-          gh release upload "$RELEASE_TAG" \
-            "${files[@]}" \
-            --repo "$GH_REPO" \
-            --clobber
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Publish feed to gh-pages
         shell: bash
