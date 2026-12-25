@@ -286,6 +286,20 @@ jobs:
         run: |
           set -euo pipefail
 
+          # GitHub sometimes drops HTTP/2 transfers: use HTTP/1.1 and retry.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
+          git_retry() {
+            local attempt rc
+            for attempt in 1 2 3 4 5; do
+              rc=0
+              git "$@" || rc=$?
+              # 2: "git ls-remote --exit-code" found no such branch.
+              case "$rc" in 0 | 2) return "$rc" ;; esac
+              [ "$attempt" = 5 ] || { echo "git $1 failed, retrying..."; sleep $((attempt * 5)); }
+            done
+            return "$rc"
+          }
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -293,7 +307,7 @@ jobs:
             git add yggdrasil-jumper/Makefile
             git commit -m "Update yggdrasil-jumper to ${VERSION}"
 
-            git push \
+            git_retry push \
               "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
               "HEAD:${DEFAULT_BRANCH}"
           else
@@ -715,13 +729,32 @@ jobs:
         run: |
           set -euo pipefail
 
+          # GitHub sometimes drops HTTP/2 transfers: use HTTP/1.1 and retry.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
+          git_retry() {
+            local attempt rc
+            for attempt in 1 2 3 4 5; do
+              rc=0
+              git "$@" || rc=$?
+              # 2: "git ls-remote --exit-code" found no such branch.
+              case "$rc" in 0 | 2) return "$rc" ;; esac
+              [ "$attempt" = 5 ] || { echo "git $1 failed, retrying..."; sleep $((attempt * 5)); }
+            done
+            return "$rc"
+          }
+
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
 
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
-          if git ls-remote --exit-code --heads "$remote" "$FEED_BRANCH" >/dev/null 2>&1; then
-            git clone --depth 1 --branch "$FEED_BRANCH" "$remote" "$work/repo"
+          branch_status=0
+          git_retry ls-remote --exit-code --heads "$remote" "$FEED_BRANCH" >/dev/null || branch_status=$?
+          if [ "$branch_status" = 0 ]; then
+            git_retry clone --depth 1 --branch "$FEED_BRANCH" "$remote" "$work/repo"
+          elif [ "$branch_status" != 2 ]; then
+            echo "::error::Cannot reach the repository on GitHub."
+            exit 1
           else
             mkdir -p "$work/repo"
             git -C "$work/repo" init
@@ -758,7 +791,7 @@ jobs:
           fi
 
           git commit -m "Publish yggdrasil-jumper ${{ needs.check.outputs.tag }} APK feed"
-          git push origin "HEAD:${FEED_BRANCH}"
+          git_retry push origin "HEAD:${FEED_BRANCH}"
 
   skip:
     name: No new stable release
